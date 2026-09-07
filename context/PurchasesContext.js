@@ -13,7 +13,8 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { Platform } from 'react-native';
 import PaywallModal from '../components/PaywallModal';
 
-export const ENTITLEMENT_ID = 'pro';
+export const ENTITLEMENT_ID = 'com.secureshare.app Pro';
+export const ALT_ENTITLEMENT_ID = 'pro';
 export const FREE_DOC_LIMIT = 1; // 1 document free
 export const FREE_MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB free tier limit
 export const PRO_MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB pro tier limit
@@ -54,7 +55,7 @@ export const PurchasesProvider = ({ children }) => {
 
     const applyInfo = useCallback((info) => {
         const active = info?.entitlements?.active || {};
-        setIsPro(!!active[ENTITLEMENT_ID]);
+        setIsPro(Boolean(active[ENTITLEMENT_ID] || active[ALT_ENTITLEMENT_ID] || Object.keys(active).length > 0));
     }, []);
 
     useEffect(() => {
@@ -89,7 +90,8 @@ export const PurchasesProvider = ({ children }) => {
         try {
             const { customerInfo } = await Purchases.purchasePackage(pkg);
             applyInfo(customerInfo);
-            const ok = !!customerInfo?.entitlements?.active?.[ENTITLEMENT_ID];
+            const active = customerInfo?.entitlements?.active || {};
+            const ok = Boolean(active[ENTITLEMENT_ID] || active[ALT_ENTITLEMENT_ID] || Object.keys(active).length > 0);
             if (ok) setPaywallVisible(false);
             return { success: ok };
         } catch (e) {
@@ -103,7 +105,8 @@ export const PurchasesProvider = ({ children }) => {
         try {
             const info = await Purchases.restorePurchases();
             applyInfo(info);
-            const ok = !!info?.entitlements?.active?.[ENTITLEMENT_ID];
+            const active = info?.entitlements?.active || {};
+            const ok = Boolean(active[ENTITLEMENT_ID] || active[ALT_ENTITLEMENT_ID] || Object.keys(active).length > 0);
             if (ok) setPaywallVisible(false);
             return { success: ok };
         } catch (e) {
