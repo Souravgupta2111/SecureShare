@@ -171,7 +171,7 @@ CREATE INDEX IF NOT EXISTS idx_analytics_events_doc ON public.analytics_events(d
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.security_events (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID NOT NULL REFERENCES auth.users(id),
+  user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
   event_type TEXT NOT NULL,
   document_id UUID REFERENCES public.documents(id) ON DELETE SET NULL,
   severity TEXT DEFAULT 'info' CHECK (severity IN ('info', 'warning', 'critical')),
@@ -196,6 +196,7 @@ CREATE TABLE IF NOT EXISTS public.document_analytics (
   platform TEXT CHECK (platform IN ('ios', 'android', 'web', 'unknown')),
   app_version TEXT,
   access_grant_id UUID REFERENCES public.access_grants(id) ON DELETE SET NULL,
+  access_method TEXT DEFAULT 'direct',
   total_pages INTEGER DEFAULT 1,
   view_start TIMESTAMPTZ DEFAULT timezone('utc', now()),
   view_end TIMESTAMPTZ,
@@ -203,6 +204,7 @@ CREATE TABLE IF NOT EXISTS public.document_analytics (
   pages_viewed INTEGER DEFAULT 1,
   scroll_depth_percent INTEGER DEFAULT 0,
   screenshot_attempts INTEGER DEFAULT 0,
+  copy_attempts INTEGER DEFAULT 0,
   recording_detected BOOLEAN DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT timezone('utc', now()),
   updated_at TIMESTAMPTZ DEFAULT timezone('utc', now()),

@@ -34,7 +34,7 @@ const getScreenshotFiles = async () => {
     }
 };
 
-export const startMonitoring = async (documentUUID, recipientEmail, filename) => {
+export const startMonitoring = async (documentUUID, recipientEmail, filename, onSecurityEvent = null) => {
     if (monitoringSession) {
         stopMonitoring();
     }
@@ -53,6 +53,7 @@ export const startMonitoring = async (documentUUID, recipientEmail, filename) =>
         recipientEmail,
         filename,
         lastClipboard,
+        onSecurityEvent,
         knownFiles: new Set(knownFiles),
         screenshotInterval: null,
         clipboardInterval: null,
@@ -74,6 +75,7 @@ export const startMonitoring = async (documentUUID, recipientEmail, filename) =>
             if (!monitoringSession.knownFiles.has(file)) {
                 // New screenshot!
                 await logSecurityEvent('screenshot');
+                monitoringSession.onSecurityEvent?.('screenshot');
                 monitoringSession.knownFiles.add(file);
             }
         }
@@ -90,13 +92,7 @@ export const startMonitoring = async (documentUUID, recipientEmail, filename) =>
                 await Clipboard.setStringAsync(monitoringSession.lastClipboard);
 
                 await logSecurityEvent('copy_attempt');
-
-                // "Show Toast" - The user instructions said "Show a Toast notification". 
-                // We can use a simple Alert or a custom toast component. 
-                // Since we are in a utils file, we can't render. 
-                // We'll trigger a notification instead? Or rely on the logSecurityEvent notification.
-                // The user said: "Call logSecurityEvent... Show a Toast notification...". 
-                // We'll use Notification for "Toast" effect if top-level UI unavailable.
+                monitoringSession.onSecurityEvent?.('copy_attempt');
             }
         } catch (e) { }
     }, 500);

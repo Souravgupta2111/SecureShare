@@ -6,7 +6,8 @@ import { Ionicons } from '@expo/vector-icons';
 import theme from '../theme';
 import AnimatedHeader from '../components/AnimatedHeader';
 import { useAuth } from '../context/AuthContext';
-import { uploadOnlineDocument, saveDocumentKey, deleteCloudDocument, getProfile } from '../lib/supabase';
+import { FREE_DOC_LIMIT, FREE_MAX_FILE_SIZE_BYTES, PRO_MAX_FILE_SIZE_BYTES, usePurchases } from '../context/PurchasesContext';
+import { uploadOnlineDocument, saveDocumentKey, deleteCloudDocument, getProfile, getMyDocumentCount } from '../lib/supabase';
 import { generateKey, encryptData, checkFileSize, importPublicKey, encryptKey } from '../utils/crypto';
 import * as watermark from '../utils/watermark';
 import { generateDeviceHash } from '../utils/deviceSecurity';
@@ -15,6 +16,7 @@ import { Pressable } from 'react-native';
 
 const UploadScreen = ({ navigation }) => {
     const { user } = useAuth();
+    const { isPro, presentPaywall } = usePurchases();
     const [file, setFile] = useState(null);
     const [isUploading, setIsUploading] = useState(false);
     const [progress, setProgress] = useState(''); // 'Reading', 'Encrypting', 'Uploading'
@@ -48,9 +50,21 @@ const UploadScreen = ({ navigation }) => {
 
             const doc = result.assets[0];
 
-            // Check size limits for MVP (Base64 limitation)
-            if (!checkFileSize(doc.size)) {
-                Alert.alert("File too large", "For this beta, please upload files under 10MB.");
+            const maxAllowedBytes = isPro ? PRO_MAX_FILE_SIZE_BYTES : FREE_MAX_FILE_SIZE_BYTES;
+            if (doc.size && doc.size > maxAllowedBytes) {
+                if (!isPro && doc.size <= PRO_MAX_FILE_SIZE_BYTES) {
+                    Alert.alert(
+                        'File Exceeds Free Limit (5 MB)',
+                        'The Free plan allows files up to 5 MB. Upgrade to SecureShare Pro to upload and share files up to 50 MB.',
+                        [
+                            { text: 'Cancel', style: 'cancel' },
+                            { text: 'View Pro Plans', onPress: () => presentPaywall() }
+                        ]
+                    );
+                } else {
+                    const maxMb = Math.round(maxAllowedBytes / (1024 * 1024));
+                    Alert.alert('File too large', `Please select a file under ${maxMb}MB.`);
+                }
                 return;
             }
 
@@ -63,6 +77,21 @@ const UploadScreen = ({ navigation }) => {
 
     const handleUpload = async () => {
         if (!file || !user) return;
+
+        if (!isPro) {
+            const { count } = await getMyDocumentCount(user.id);
+            if (count >= FREE_DOC_LIMIT) {
+                Alert.alert(
+                    'Free Document Limit Reached',
+                    'Your free plan includes 1 secure document. Upgrade to SecureShare Pro for unlimited uploads and sharing.',
+                    [
+                        { text: 'Maybe Later', style: 'cancel' },
+                        { text: 'Upgrade to Pro', onPress: () => presentPaywall() }
+                    ]
+                );
+                return;
+            }
+        }
 
         let uploadedDocId = null;
         let uploadedFilePath = null;
@@ -80,8 +109,6 @@ const UploadScreen = ({ navigation }) => {
             const buffer = await new Response(blob).arrayBuffer();
             let fileData = new Uint8Array(buffer);
 
-            setProgress('Applying forensic watermark...');
-
             // 2. Generate document UUID and device hash
             const documentUUID = uuidv4();
             const deviceHash = await generateDeviceHash();
@@ -89,9 +116,8 @@ const UploadScreen = ({ navigation }) => {
             // 3. Generate encryption key (also used for HMAC signing)
             const key = await generateKey();
 
-            // 4. Create SIGNED watermark payload with HMAC signature
-            // Format: documentUUID|email|timestamp|deviceHash|HMAC_SIGNATURE
-            // Must use signed payload for consistency with verification pipeline
+            // 4. Create SIGNED watermark payload with HMAC signature for server provenance registry
+            // (Document binary is kept 100% original and pristine; visible watermark is rendered at view time)
             const watermarkPayload = await watermark.createSignedWatermarkPayload(
                 documentUUID,
                 user.email,
@@ -102,46 +128,6 @@ const UploadScreen = ({ navigation }) => {
             // PERFORMANCE: Warn about large files
             if (file.size > 5 * 1024 * 1024) {
                 console.warn('[Upload] Large file detected. May cause performance issues on low-end devices.');
-            }
-
-            // 4. Apply watermark before encryption
-            const fileExt = file.name.split('.').pop() || 'txt';
-            const isImage = file.mimeType?.startsWith('image/') || false;
-
-            if (isImage) {
-                // MEMORY OPTIMIZATION: Use file-based native watermarking
-                // Pass original URI -> Native -> Temp File URI
-                try {
-                    const watermarkedUri = await watermark.embedImageWatermarkFromFileAsync(file.uri, watermarkPayload);
-
-                    // Now read the WATERMARKED file into memory (10MB max)
-                    const wmResponse = await fetch(watermarkedUri);
-                    const wmBlob = await wmResponse.blob();
-                    const wmBuffer = await new Response(wmBlob).arrayBuffer();
-                    fileData = new Uint8Array(wmBuffer);
-
-                } catch (e) {
-                    console.error('Watermark failed, blocking upload (Security Policy):', e);
-                    Alert.alert('Security Error', 'Failed to watermark image. Upload blocked.');
-                    setIsUploading(false);
-                    return;
-                }
-            } else {
-                // Document watermark (PDF/DOCX/TXT)
-                // embedDocumentWatermark now handles Uint8Array and returns buffer
-                try {
-                    const result = watermark.embedDocumentWatermark(fileData, fileExt, watermarkPayload);
-                    // result might be string (for txt fallback) or Uint8Array
-                    if (result instanceof Uint8Array) {
-                        fileData = result;
-                    } else if (typeof result === 'string') {
-                        // convert back to bytes if it returned string (txt)
-                        const encoder = new TextEncoder();
-                        fileData = encoder.encode(result);
-                    }
-                } catch (e) {
-                    console.warn('Doc watermark failed:', e);
-                }
             }
 
 

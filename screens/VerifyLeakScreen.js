@@ -181,7 +181,7 @@ const VerifyLeakScreen = ({ route, navigation }) => {
         let leakerId = null;
         let confidenceScore = 0;
         let targetDoc = null;
-        let detectionMethod = null; // 'invisible' or 'visible'
+        let detectionMethod = null; // 'visible' or 'provenance'
 
         try {
             if (fileObj.type === 'image') {
@@ -193,52 +193,12 @@ const VerifyLeakScreen = ({ route, navigation }) => {
                     console.warn('[VerifyLeak] SecureWatermark not available:', e.message);
                 }
 
-                if (SecureWatermark) {
-                    // ── STEP 1: INVISIBLE DETECTION (Spread Spectrum Correlation) ──
+                if (SecureWatermark && SecureWatermark.extractVisibleWatermark) {
+                    // ── VISIBLE DETECTION (OCR of Visible Forensic Overlay) ──
                     const { data: allDocs } = await supabase.from('documents').select('id');
                     const allDocIds = (allDocs || []).map(d => d.id).filter(Boolean);
 
-                    console.log(`[VerifyLeak] Scanning for Document ID among ${allDocIds.length} known documents...`);
-                    const detectedDocId = await SecureWatermark.detectDocumentId(
-                        fileObj.base64,
-                        JSON.stringify(allDocIds)
-                    );
-                    console.log(`[VerifyLeak] Extracted Document ID:`, detectedDocId);
-
-                    if (detectedDocId) {
-                        extractedUUID = detectedDocId;
-                        targetDoc = (await supabase.from('documents').select('*').eq('id', detectedDocId).maybeSingle()).data;
-
-                        if (targetDoc) {
-                            // Correlate user ID from known document recipients
-                            const grantsRes = await getDocumentGrants(detectedDocId);
-                            const candidates = grantsRes?.data?.map(g => g.recipient_email).filter(Boolean) || [];
-                            
-                            const { data: ownerProfile } = await supabase.from('profiles').select('email').eq('id', targetDoc.owner_id).maybeSingle();
-                            if (ownerProfile && ownerProfile.email) candidates.push(ownerProfile.email);
-
-                            if (candidates.length > 0) {
-                                console.log(`[VerifyLeak] Scanning for Leaker ID among ${candidates.length} candidates...`);
-                                const leakResult = await SecureWatermark.detectLeaker(
-                                    fileObj.base64,
-                                    detectedDocId,
-                                    JSON.stringify(candidates)
-                                );
-                                console.log(`[VerifyLeak] Leaker Extraction Result:`, leakResult);
-
-                                if (leakResult && leakResult.confidence > 0.5) {
-                                    leakerId = leakResult.userId;
-                                    confidenceScore = leakResult.confidence;
-                                    detectionMethod = 'invisible';
-                                }
-                            }
-                        }
-                    }
-
-                    // ── STEP 2: VISIBLE DETECTION (ML Kit OCR fallback) ──
-                    // If invisible detection didn't find the leaker, try reading the visible overlay
-                    if (!leakerId || !extractedUUID) {
-                        console.log('[VerifyLeak] Invisible detection incomplete. Trying visible watermark OCR...');
+                    console.log('[VerifyLeak] Extracting visible watermark text via OCR...');
                         try {
                             const ocrText = await SecureWatermark.extractVisibleWatermark(fileObj.base64);
                             console.log(`[VerifyLeak] OCR extracted text: "${ocrText}"`);
@@ -281,9 +241,8 @@ const VerifyLeakScreen = ({ route, navigation }) => {
                                     }
                                 }
                             }
-                        } catch (ocrErr) {
-                            console.warn('[VerifyLeak] Visible watermark OCR failed:', ocrErr.message);
-                        }
+                    } catch (ocrErr) {
+                        console.warn('[VerifyLeak] Visible watermark OCR failed:', ocrErr.message);
                     }
                 } else {
                     console.log('[VerifyLeak] Native SecureWatermark missing, falling back to legacy delimiter extraction.');
@@ -439,9 +398,8 @@ const VerifyLeakScreen = ({ route, navigation }) => {
 
                                         const getMethodLabel = (method) => {
                                             if (method === 'server-hash') return { label: 'Server-Verified Hash (Deterministic)', icon: 'server-outline' };
-                                            if (method === 'invisible') return { label: 'Spread-Spectrum (Invisible)', icon: 'eye-off-outline' };
-                                            if (method === 'visible') return { label: 'OCR Overlay (Visible)', icon: 'eye-outline' };
-                                            return { label: 'Legacy Delimiter', icon: 'code-outline' };
+                                            if (method === 'visible') return { label: 'Visible Watermark (OCR & Tracking ID)', icon: 'eye-outline' };
+                                            return { label: 'Forensic Metadata', icon: 'shield-checkmark-outline' };
                                         };
                                         const methodInfo = getMethodLabel(result.method);
 

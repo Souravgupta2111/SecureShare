@@ -7,7 +7,7 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import { View, Text, Image, StyleSheet, Animated, Easing } from 'react-native';
+import { View, Image, StyleSheet, Animated, Easing } from 'react-native';
 
 const AnimatedSplash = () => {
     const scale = useRef(new Animated.Value(0.82)).current;

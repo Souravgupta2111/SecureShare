@@ -10,7 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import AnimatedHeader from '../components/AnimatedHeader';
 import SuccessAnimation from '../components/SuccessAnimation';
 import { useAuth } from '../context/AuthContext';
-import { FREE_DOC_LIMIT, usePurchases } from '../context/PurchasesContext';
+import { FREE_DOC_LIMIT, FREE_MAX_FILE_SIZE_BYTES, PRO_MAX_FILE_SIZE_BYTES, usePurchases } from '../context/PurchasesContext';
 import { createInvite, getMyDocumentCount, getProfile, getProfileByEmail, grantAccess, saveDocumentKey, storeWatermarkHash, uploadOnlineDocument } from '../lib/supabase';
 import theme from '../theme';
 import { checkFileSize, encryptData, encryptKey, generateInviteSecret, generateKey, importPrivateKey, importPublicKey, MAX_FILE_SIZE_BYTES, wrapKeyWithSecret } from '../utils/crypto';
@@ -92,25 +92,16 @@ const ShareScreen = ({ navigation }) => {
                         let finalUri = asset.uri;
                         let finalSize = info.size || 0;
 
-                        // Compress large images
-                        if (finalSize > MAX_IMAGE_SIZE) {
-                            const compressed = await ImageManipulator.manipulateAsync(
-                                asset.uri,
-                                [{ resize: { width: 1920 } }], // Resize to max 1920px width
-                                { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG, base64: true }
-                            );
-                            base64Data = compressed.base64;
-                            finalUri = compressed.uri;
-                            const compressedInfo = await FileSystem.getInfoAsync(compressed.uri);
-                            finalSize = compressedInfo.size || 0;
-                        }
+                        // NOTE: Image compression is intentionally disabled to
+                        // preserve forensic watermark fidelity. The MAX_FILE_SIZE
+                        // check below still guards against extremely large files.
 
                         fileData = {
                             uri: finalUri,
                             name: asset.fileName || `image_${Date.now()}.jpg`,
                             size: finalSize,
                             type: 'image',
-                            mimeType: 'image/jpeg',
+                            mimeType: asset.mimeType || 'image/jpeg',
                             base64: base64Data
                         };
                     }
@@ -138,11 +129,21 @@ const ShareScreen = ({ navigation }) => {
                 }
 
                 if (fileData) {
-                    // Enforce the same size limit as the Upload flow to avoid
-                    // out-of-memory crashes on low-end devices.
-                    if (fileData.size && !checkFileSize(fileData.size)) {
-                        const maxMb = Math.round(MAX_FILE_SIZE_BYTES / (1024 * 1024));
-                        Alert.alert('File too large', `Please select a file under ${maxMb}MB.`);
+                    const maxAllowedBytes = isPro ? PRO_MAX_FILE_SIZE_BYTES : FREE_MAX_FILE_SIZE_BYTES;
+                    if (fileData.size && fileData.size > maxAllowedBytes) {
+                        if (!isPro && fileData.size <= PRO_MAX_FILE_SIZE_BYTES) {
+                            Alert.alert(
+                                'File Exceeds Free Limit (5 MB)',
+                                'The Free plan supports files up to 5 MB. Upgrade to SecureShare Pro to upload and share files up to 50 MB.',
+                                [
+                                    { text: 'Cancel', style: 'cancel' },
+                                    { text: 'View Pro Plans', onPress: () => presentPaywall() }
+                                ]
+                            );
+                        } else {
+                            const maxMb = Math.round(maxAllowedBytes / (1024 * 1024));
+                            Alert.alert('File too large', `Please select a file under ${maxMb}MB.`);
+                        }
                         return;
                     }
                     setSelectedFile(fileData);
@@ -195,6 +196,25 @@ const ShareScreen = ({ navigation }) => {
     };
 
     const handleShare = async () => {
+        // Auto-commit any pending email in emailInput if valid and not yet added
+        let activeRecipients = [...recipients];
+        if (emailInput.trim()) {
+            const candidate = emailInput
+                .trim()
+                .toLowerCase()
+                .replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+            if (candidate && EMAIL_REGEX.test(candidate) && !activeRecipients.includes(candidate)) {
+                activeRecipients.push(candidate);
+                setRecipients(activeRecipients);
+                setEmailInput('');
+            }
+        }
+
+        if (activeRecipients.length === 0) {
+            Alert.alert('Recipient Required', 'Please enter at least one recipient email address.');
+            return;
+        }
+
         setLoading(true);
 
         try {
@@ -218,12 +238,19 @@ const ShareScreen = ({ navigation }) => {
 
             if (shareMode === 'online' && isAuthenticated) {
                 // --- ONLINE SHARING MODE ---
-                // Free plan is limited to FREE_DOC_LIMIT documents.
+                // Free plan is limited to FREE_DOC_LIMIT (1) documents.
                 if (!isPro) {
                     const { count } = await getMyDocumentCount(user.id);
                     if (count >= FREE_DOC_LIMIT) {
                         setLoading(false);
-                        presentPaywall();
+                        Alert.alert(
+                            'Free Document Limit Reached',
+                            'Your free plan includes 1 secure document. Upgrade to SecureShare Pro for unlimited document sharing, advanced analytics, and leak protection.',
+                            [
+                                { text: 'Maybe Later', style: 'cancel' },
+                                { text: 'Upgrade to Pro', onPress: () => presentPaywall() }
+                            ]
+                        );
                         return;
                     }
                 }
@@ -256,25 +283,8 @@ const ShareScreen = ({ navigation }) => {
                     key
                 );
 
-                // 4. Apply watermark with signed payload
-                let watermarkedData = selectedFile.base64;
-                const fileExt = selectedFile.ext || 'txt';
-                const isImage = selectedFile.type === 'image';
-
-                if (isImage) {
-                    // Use async version with native LSB steganography for secure watermarking
-                    try {
-                        const result = await watermark.embedImageWatermarkAsync(selectedFile.base64, signedWatermarkPayload);
-                        watermarkedData = result.data;
-                        console.log('[Share] Image watermarked using method:', result.method);
-                    } catch (wmError) {
-                        // Native LSB not available - use fallback but warn
-                        console.warn('[Share] Native LSB unavailable, using delimiter fallback:', wmError.message);
-                        watermarkedData = watermark.embedImageWatermark(selectedFile.base64, signedWatermarkPayload);
-                    }
-                } else {
-                    watermarkedData = watermark.embedDocumentWatermark(selectedFile.base64, fileExt, signedWatermarkPayload);
-                }
+                // 4. Preserve original, pristine document bytes (visible watermark rendered dynamically at view time)
+                const watermarkedData = selectedFile.base64;
 
                 // 5. Encrypt document content
                 console.log('[Share] Encrypting data...');
@@ -365,7 +375,7 @@ const ShareScreen = ({ navigation }) => {
                 const pendingRecipients = [];
                 const failedRecipients = [];
 
-                for (const recipientEmail of recipients) {
+                for (const recipientEmail of activeRecipients) {
                     try {
                         // 0) Register a PER-RECIPIENT forensic watermark record (owner-signed).
                         // This gives the registry a distinct, attributable entry per
@@ -444,7 +454,7 @@ const ShareScreen = ({ navigation }) => {
                     const { data: invite, error: invErr } = await createInvite({
                         document_id: docData.id,
                         wrapped_key: wrappedKey,
-                        recipient_email: recipients[0] || null,
+                        recipient_email: activeRecipients[0] || null,
                     });
                     if (!invErr && invite?.token) {
                         inviteLink = `secureshare://invite?token=${invite.token}#k=${inviteSecret}`;
@@ -467,7 +477,7 @@ const ShareScreen = ({ navigation }) => {
                         `Document shared, but these recipients encountered errors:\n\n${failedRecipients.map(r => `${r.email}: ${r.error}`).join('\n')}\n\nYou can try sharing again later.`,
                         [{
                             text: 'OK', onPress: () => {
-                                if (pendingRecipients.length === 0 && failedRecipients.length < recipients.length) {
+                                if (pendingRecipients.length === 0 && failedRecipients.length < activeRecipients.length) {
                                     setShowSuccess(true);
                                 }
                             }
@@ -501,7 +511,7 @@ const ShareScreen = ({ navigation }) => {
                 const key = await generateKey(); // Generate key for HMAC signature
                 
                 // For local sharing, create watermark per recipient (Signed)
-                const recipientName = recipients[0] || 'local';
+                const recipientName = activeRecipients[0] || 'local';
                 const watermarkPayload = await watermark.createSignedWatermarkPayload(
                     uuid, 
                     recipientName, 
@@ -509,19 +519,8 @@ const ShareScreen = ({ navigation }) => {
                     key
                 );
 
-                let processedBase64 = null;
-                if (selectedFile.type === 'image') {
-                    try {
-                        const result = await watermark.embedImageWatermarkAsync(selectedFile.base64, watermarkPayload);
-                        processedBase64 = result.data;
-                        console.log('[Local Share] Image watermarked using method:', result.method);
-                    } catch (wmError) {
-                        console.warn('[Local Share] Native LSB unavailable, using document watermark fallback');
-                        processedBase64 = watermark.embedDocumentWatermark(selectedFile.base64, selectedFile.ext || 'txt', watermarkPayload);
-                    }
-                } else {
-                    processedBase64 = watermark.embedDocumentWatermark(selectedFile.base64, selectedFile.ext || 'txt', watermarkPayload);
-                }
+                // 3. Preserve original, pristine file bytes (visible watermark rendered at view time)
+                const processedBase64 = selectedFile.base64;
 
                 // 4. Construct Doc Object
                 const doc = {
@@ -530,7 +529,7 @@ const ShareScreen = ({ navigation }) => {
                     fileType: selectedFile.type,
                     mimeType: selectedFile.mimeType,
                     fileSize: selectedFile.size,
-                    recipients: recipients.map(email => ({
+                    recipients: activeRecipients.map(email => ({
                         email,
                         openedAt: null,
                         totalViewTime: 0,
@@ -585,7 +584,8 @@ const ShareScreen = ({ navigation }) => {
         return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
     };
 
-    const canShare = selectedFile && recipients.length > 0 && (expiryOption.value !== 'custom' || customDate.length > 10);
+    const hasValidPendingEmail = emailInput.trim().length > 3 && EMAIL_REGEX.test(emailInput.trim().toLowerCase());
+    const canShare = selectedFile && (recipients.length > 0 || hasValidPendingEmail) && (expiryOption.value !== 'custom' || customDate.length > 10);
 
     return (
         <View style={styles.container}>
@@ -657,6 +657,9 @@ const ShareScreen = ({ navigation }) => {
                         </Pressable>
                     )}
                 </View>
+                {emailInput.trim().length > 0 && !recipients.includes(emailInput.trim().toLowerCase()) && (
+                    <Text style={styles.inputHint}>Press Return or tap + to add recipient</Text>
+                )}
                 <View style={styles.chipContainer}>
                     {recipients.map(email => (
                         <View key={email} style={styles.chip}>
@@ -975,6 +978,12 @@ const styles = StyleSheet.create({
     modeTextActive: {
         color: theme.colors.accent.blue,
         fontWeight: '600',
+    },
+    inputHint: {
+        color: theme.colors.text.muted,
+        fontSize: 11,
+        marginTop: 4,
+        marginLeft: 4,
     },
 });
 

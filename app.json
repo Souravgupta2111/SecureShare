@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "SecureSend",
+    "name": "SecureShare",
     "slug": "SecureShare",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -14,9 +14,9 @@
       "bundleIdentifier": "com.secureshare.app",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
-        "NSPhotoLibraryUsageDescription": "SecureSend needs access to your photos to share and watermark images securely.",
-        "NSCameraUsageDescription": "SecureSend needs camera access to capture documents for secure sharing.",
-        "NSFaceIDUsageDescription": "Use Face ID to unlock SecureSend and protect your documents."
+        "NSPhotoLibraryUsageDescription": "SecureShare needs access to your photos to share and watermark images securely.",
+        "NSCameraUsageDescription": "SecureShare needs camera access to capture documents for secure sharing.",
+        "NSFaceIDUsageDescription": "Use Face ID to unlock SecureShare and protect your documents."
       }
     },
     "android": {
@@ -76,8 +76,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "SecureSend needs access to your photos to share and watermark images securely.",
-          "cameraPermission": "SecureSend needs camera access to capture documents for secure sharing."
+          "photosPermission": "SecureShare needs access to your photos to share and watermark images securely.",
+          "cameraPermission": "SecureShare needs camera access to capture documents for secure sharing."
         }
       ],
       "expo-local-authentication",
@@ -90,7 +90,13 @@
           }
         }
       ],
-      "./plugins/withMinIosDeploymentTarget"
+      "./plugins/withMinIosDeploymentTarget",
+      [
+        "react-native-capture-protection",
+        {
+          "captureType": "base"
+        }
+      ]
     ],
     "experiments": {
       "reactCompiler": true

@@ -16,7 +16,6 @@ export const checkSecurityCapabilities = async () => {
     const capabilities = {
         isExpoGo: __DEV__ && !global.nativeExtensionsRevoked,
         flagSecureAvailable: false,
-        lsbSteganographyAvailable: false,
         isFullProtection: false,
     };
 
@@ -28,25 +27,15 @@ export const checkSecurityCapabilities = async () => {
             return { ...capabilities, ...parsed };
         }
 
-        // Try to check for native modules (only works in dev client)
         try {
-            const SecureWatermark = require('../../modules/secure-watermark').default;
-            if (SecureWatermark && typeof SecureWatermark.embedLSB === 'function') {
-                capabilities.lsbSteganographyAvailable = true;
-            }
-        } catch (_e) {
-            capabilities.isExpoGo = true;
-        }
-
-        try {
-            const SecurityBridge = require('../../native/SecurityBridge');
+            const SecurityBridge = require('../native/SecurityBridge');
             if (SecurityBridge && typeof SecurityBridge.enableSecureMode === 'function') {
                 capabilities.flagSecureAvailable = true;
             }
         } catch (_e) {
         }
 
-        capabilities.isFullProtection = capabilities.lsbSteganographyAvailable && capabilities.flagSecureAvailable;
+        capabilities.isFullProtection = capabilities.flagSecureAvailable;
 
         // Cache the result
         await SecureStore.setItemAsync(SECURITY_CHECK_KEY, JSON.stringify(capabilities));
@@ -75,7 +64,6 @@ export const SecurityCapabilitiesBanner = ({ onLearnMore }) => {
     }
 
     const isAndroid = Platform.OS === 'android';
-    const isIOS = Platform.OS === 'ios';
 
     const getMessage = () => {
         if (isAndroid && !capabilities.flagSecureAvailable) {
@@ -83,17 +71,7 @@ export const SecurityCapabilitiesBanner = ({ onLearnMore }) => {
                 icon: 'shield-outline',
                 iconColor: '#F59E0B',
                 title: 'Screenshot Protection Limited',
-                message: 'Screenshot blocking requires a development client build. Running in Expo Go mode.',
-                buttonText: 'Learn More',
-                link: 'https://docs.expo.dev/development/create-dev-builds/',
-            };
-        }
-        if (isIOS && !capabilities.lsbSteganographyAvailable) {
-            return {
-                icon: 'image-outline',
-                iconColor: '#F59E0B',
-                title: 'Invisible Watermarks Limited',
-                message: 'Advanced watermark features require a development client build.',
+                message: 'Hardware screenshot blocking requires a production or development client build. Running in Expo Go mode.',
                 buttonText: 'Learn More',
                 link: 'https://docs.expo.dev/development/create-dev-builds/',
             };
@@ -102,7 +80,7 @@ export const SecurityCapabilitiesBanner = ({ onLearnMore }) => {
             icon: 'warning-outline',
             iconColor: '#F59E0B',
             title: 'Security Features Limited',
-            message: 'Some security features are reduced in Expo Go. Build a development client for full protection.',
+            message: 'Hardware screenshot and recording protection is reduced in Expo Go. Build a standalone app for full DRM protection.',
             buttonText: 'Get Full Protection',
             link: 'https://docs.expo.dev/development/create-dev-builds/',
         };

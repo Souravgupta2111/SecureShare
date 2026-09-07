@@ -76,11 +76,10 @@ const SecurityInfoScreen = ({ navigation }) => {
             title: 'Forensic Watermarking',
             description: 'Shared documents carry layered watermarks so leaks can be traced back to a recipient.',
             details: [
-                'Visible per-recipient overlay on every view',
-                'Owner-signed provenance registry (server-verified)',
-                'Invisible tracing marks (best-effort)',
+                'Dynamic visible per-recipient overlay with live timestamps',
+                'Unique tracking code (TRK-ID) tied to document provenance',
+                'Real-time view duration and open tracking',
             ],
-            warning: 'Invisible marks may not survive heavy cropping or re-compression. The visible overlay and server provenance record are the reliable layers.',
         },
         {
             icon: 'time',

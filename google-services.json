@@ -1,29 +1,29 @@
 {
-    "project_info": {
-        "project_number": "123456789012",
-        "project_id": "mock-project-id",
-        "storage_bucket": "mock-project-id.appspot.com"
-    },
-    "client": [
-        {
-            "client_info": {
-                "mobilesdk_app_id": "1:123456789012:android:mockandroidapp",
-                "android_client_info": {
-                    "package_name": "com.secureshare.app"
-                }
-            },
-            "oauth_client": [],
-            "api_key": [
-                {
-                    "current_key": "mock_api_key"
-                }
-            ],
-            "services": {
-                "appinvite_service": {
-                    "other_platform_oauth_client": []
-                }
-            }
+  "project_info": {
+    "project_number": "545928826025",
+    "project_id": "share-a0ab6",
+    "storage_bucket": "share-a0ab6.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:545928826025:android:6faa2c324ed44ef7832db8",
+        "android_client_info": {
+          "package_name": "com.secureshare.app"
         }
-    ],
-    "configuration_version": "1"
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDih17IpiVZ6PtTkxbbm64QhJqzmF8WzIY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
 }

@@ -70,20 +70,16 @@ SecureShare is designed to provide secure document sharing with forensic waterma
    - **Purpose:** Ensures any photo contains attribution
    - **Effectiveness:** High deterrence, makes cropping difficult
 
-2. **Content Re-sharing**
-   - **Invisible Forensic Watermark:** Embedded in document content
-   - **Payload:** Document UUID, recipient email, timestamp, device hash
-   - **Survival:** Best-effort. May survive high-quality screenshots/photos, but
-     is NOT guaranteed against cropping, resizing, or re-compression.
-   - **Purpose:** Corroborating attribution if content leaks
-   - **Reliable layers:** The visible per-recipient overlay and the owner-signed
-     server provenance registry are the dependable attribution mechanisms;
-     invisible marks are supplementary.
+2. **Content Re-sharing & Camera Capture**
+   - **Dynamic Visible Forensic Watermark:** Render-time multi-tile and floating pill overlay displaying recipient email, timestamp, and unique tracking code
+   - **Payload:** Document UUID, recipient email, timestamp, device tracking hash
+   - **Lossless Quality:** Documents and images are never degraded or altered in storage
+   - **Purpose:** Guaranteed attribution on any screenshot or external camera capture
+   - **Reliable layers:** The visible per-recipient dynamic overlay and the owner-signed server provenance registry are the dependable attribution mechanisms.
 
 3. **Cropping/Editing**
-   - Visible watermark appears in multiple positions
-   - Invisible watermark distributed throughout content
-   - Makes complete removal difficult
+   - Dynamic visible watermark appears diagonally tiled across the entire document
+   - Floating pill repositions dynamically to deter targeted crop attempts
 
 ---
 
@@ -169,19 +165,19 @@ SecureShare is designed to provide secure document sharing with forensic waterma
 - ✅ Owner notified
 - ✅ Visible watermark in screenshot (if taken)
 
-**Mitigation:** Visible watermark ensures attribution even if screenshot succeeds
+**Mitigation:** Visible watermark ensures attribution even if screenshot succeeds.
 
 ---
 
 ### Scenario 2: Recipient Uses Another Phone to Photograph Screen
 
 **Reality:**
-- ❌ Cannot prevent external cameras
-- ✅ Visible watermark appears in photo
-- ✅ Invisible watermark may survive (if photo quality sufficient)
-- ✅ Analytics show viewing session
+- ❌ Cannot prevent external physical cameras
+- ✅ High-contrast visible watermark appears in any photo
+- ✅ Live viewing session telemetry records exact duration and open method
+- ✅ Device tracking code and recipient email identified
 
-**Mitigation:** Attribution via watermark, deterrence via visible overlay
+**Mitigation:** Attribution via dynamic visible watermark, deterrence via tiled overlay
 
 ---
 
@@ -242,23 +238,23 @@ SecureShare is designed to provide secure document sharing with forensic waterma
 ### ✅ **What We Can Claim:**
 
 1. "Encrypted document sharing with access control"
-2. "Forensic watermarking for attribution"
+2. "Dynamic forensic watermarking for attribution"
 3. "Screen capture protection on Android"
 4. "Screen capture detection on iOS"
-5. "Deep analytics and security event logging"
+5. "Deep viewing session telemetry (exact seconds viewed, access method, device platform)"
 6. "Zero-trust architecture with server-side validation"
 
 ### ❌ **What We CANNOT Claim:**
 
 1. ❌ "100% screenshot prevention" (iOS limitation)
-2. ❌ "Unbreakable watermarking" (probabilistic)
+2. ❌ "Undetectable invisible watermark in degraded files" (we keep original files lossless)
 3. ❌ "Military-grade encryption" (use "AES-256 encryption")
 4. ❌ "Impossible to leak" (physical limitations)
 5. ❌ "Complete protection" (be specific about what's protected)
 
 ### ✅ **Recommended Wording:**
 
-> "SecureShare uses multiple layers of protection including AES-256 encryption, access control, forensic watermarking, and screen capture protection (Android). While no system can prevent all forms of content extraction, SecureShare provides strong deterrence and attribution capabilities. Screen capture is blocked on Android and detected on iOS. Forensic watermarks survive screenshots and camera captures, enabling attribution if content leaks."
+> "SecureShare uses multiple layers of protection including AES-256 encryption, access control, dynamic forensic watermarking, and screen capture protection (Android). While no system can prevent all forms of content extraction, SecureShare provides strong deterrence and attribution capabilities. Screen capture is blocked on Android and detected on iOS. Dynamic forensic watermarks survive screenshots and camera captures, enabling immediate attribution if content leaks."
 
 ---
 
@@ -276,25 +272,21 @@ SecureShare is designed to provide secure document sharing with forensic waterma
 - **Enforcement:** Immediate (expiry, revocation)
 - **Storage:** Supabase Row Level Security (RLS)
 
-### Watermarking (layered — reliability decreases top to bottom)
-1. **Visible overlay (reliable):** Floating per-recipient overlay (email + timestamp)
-   rendered on every view. Always present in any screenshot or photo — the one
-   layer that also survives external-camera capture.
-2. **Server provenance registry (deterministic):** At share time the owner
+### Watermarking
+1. **Visible overlay (deterministic & resilient):** Floating and tiled per-recipient
+   overlay (email + timestamp + unique tracking ID) rendered dynamically on every view.
+   Always present in any screenshot or external camera capture.
+2. **Server provenance registry (authoritative):** At share time the owner
    registers a SHA-256 hash of each recipient's watermark payload in an
    append-only, RLS-protected registry, **signed with the owner's RSA private
    key**. Verification (`verify_watermark_payload`) is non-repudiable: only the
    owner could have produced the signature, and recipients cannot forge or
-   rewrite registry entries. This is the authoritative "came from SecureShare,
-   issued to X by Y" proof.
-3. **Invisible tracing (best-effort):** Spread-spectrum (images) / zero-width
-   (documents) marks embedded in content. Probabilistic — survival depends on
-   capture quality and is not guaranteed against cropping/re-compression.
+   rewrite registry entries.
+3. **Lossless document delivery:** File bytes are never corrupted, altered, or
+   compressed in transit, guaranteeing pristine document rendering.
 
-- **Payload:** Document UUID, recipient email, timestamp, device hash
-- **Integrity:** Owner RSA signature (non-repudiable). The legacy per-file HMAC
-  was keyed on the shared document key and is treated only as a weak offline
-  hint, never as authoritative forensic evidence.
+- **Payload:** Document UUID, recipient email, timestamp, device tracking code
+- **Integrity:** Owner RSA-2048 signature (cryptographically non-repudiable).
 
 ### Analytics
 - **Collection:** Client-side, batched

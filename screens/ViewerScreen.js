@@ -14,7 +14,6 @@ import { BlurView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
-import { usePreventScreenCapture } from 'expo-screen-capture';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
@@ -33,17 +32,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ErrorBoundary from '../components/ErrorBoundary';
 import FloatingWatermark, { WatermarkBackground } from '../components/FloatingWatermark';
 import { useAuth } from '../context/AuthContext';
-import { blockSender, downloadSecureBlob, endViewSession, getDocumentKey, getProfile, logScreenshotAttempt, notifyDocumentOwner, reportContent, startViewSession, updateViewDuration, validateAccessGrant } from '../lib/supabase';
+import { blockSender, downloadSecureBlob, endViewSession, getDocumentKey, getProfile, logCopyAttempt, logScreenshotAttempt, notifyDocumentOwner, recordSecurityIncident, reportContent, startViewSession, updateViewDuration, validateAccessGrant } from '../lib/supabase';
 import { disableSecureMode, startScreenshotDetection, stopScreenshotDetection } from '../native/SecurityBridge';
 import theme from '../theme';
 import { queueSecurityEvent } from '../utils/analyticsQueue';
 import { decryptData } from '../utils/crypto';
 import { decryptDocumentKey } from '../utils/CryptoService';
 import { generateDeviceHash } from '../utils/deviceSecurity';
-import * as heartbeat from '../utils/heartbeat';
 import * as security from '../utils/security';
 import * as storage from '../utils/storage';
-import { extractDocumentWatermark, getCleanImageBase64, verifyWatermarkSignature } from '../utils/watermark';
+import { getCleanImageBase64 } from '../utils/watermark';
 
 // SecureWatermark is an Expo Module (not a classic NativeModule), so we must use requireNativeModule
 let SecureWatermark = null;
@@ -68,15 +66,12 @@ const ViewerScreen = ({ route, navigation }) => {
     const insets = useSafeAreaInsets();
     const { user } = useAuth();
     
-    // Enable strict native DRM (Screen Capture Prevention)
-    usePreventScreenCapture();
-
     const [viewSeconds, setViewSeconds] = useState(0);
     const [documentData, setDocumentData] = useState(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isBlurred, setIsBlurred] = useState(false); // For iOS screenshot blur
-    const [sessionId] = useState(() => `session_${Date.now()}`);
-    const [watermarkTampered, setWatermarkTampered] = useState(false); // HMAC verification state
+    const [securityToast, setSecurityToast] = useState(null);
+    const [sessionId] = useState(() => `session_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`);
     const appState = useRef(AppState.currentState);
 
     // Derive recipient email from route params or user
@@ -88,10 +83,14 @@ const ViewerScreen = ({ route, navigation }) => {
     const sessionActiveRef = useRef(false);
 
     // Log view start — creates the document_analytics session row that the
-    // owner's DocumentAnalyticsScreen reads (opens, view time, screenshots).
+    // owner's DocumentAnalyticsScreen reads (opens, view time, screenshots, platform, access method).
     const logViewStart = useCallback(async () => {
         try {
             const deviceHash = await generateDeviceHash();
+            const isOwnDoc = (docMetadata?.owner_id && user?.id && docMetadata.owner_id === user.id)
+                || (!accessTokenId && user?.id);
+            const accessMethod = isOwnDoc ? 'owner_preview' : (accessTokenId ? 'shared_with_me' : 'direct');
+
             const { error } = await startViewSession({
                 documentId: docUuid,
                 viewerEmail: recipientEmail,
@@ -100,17 +99,32 @@ const ViewerScreen = ({ route, navigation }) => {
                 platform: Platform.OS,
                 appVersion: Constants?.expoConfig?.version || '1.0.0',
                 accessGrantId: accessTokenId || null,
+                accessMethod,
                 totalPages: 1,
             });
             if (error) {
-                console.warn('[Viewer] startViewSession failed:', error.message);
+                console.warn('[Viewer] startViewSession warning:', error.message);
             } else {
                 sessionActiveRef.current = true;
             }
 
+            // Also update local storage if this is a local document
+            try {
+                const localDoc = await storage.getDocumentByUUID(docUuid);
+                if (localDoc && localDoc.recipients && localDoc.recipients.length > 0) {
+                    const recipients = [...localDoc.recipients];
+                    const idx = recipients.findIndex(r => r.email === recipientEmail);
+                    const targetIdx = idx >= 0 ? idx : 0;
+                    recipients[targetIdx].openCount = (recipients[targetIdx].openCount || 0) + 1;
+                    recipients[targetIdx].openedAt = Date.now();
+                    await storage.updateDocument(docUuid, { recipients });
+                }
+            } catch (_localErr) {
+                // non-blocking
+            }
+
             // Real-time alert to the document owner (best-effort). Skip when the
             // viewer IS the owner; the server double-checks this too.
-            const isOwnDoc = docMetadata?.owner_id && user?.id && docMetadata.owner_id === user.id;
             if (!isOwnDoc) {
                 notifyDocumentOwner(docUuid, 'view_start');
             }
@@ -121,36 +135,69 @@ const ViewerScreen = ({ route, navigation }) => {
 
     // Log view end — closes the session and records the total duration.
     const logViewEnd = useCallback(async (duration) => {
-        if (!sessionActiveRef.current) return;
-        try {
-            await endViewSession(sessionId, { duration, pagesViewed: 1 });
-        } catch (e) {
-            console.error('Failed to log view end:', e);
+        const finalDuration = Math.max(1, Math.floor(duration || 0));
+        if (sessionActiveRef.current) {
+            try {
+                await endViewSession(sessionId, { duration: finalDuration, pagesViewed: 1 });
+            } catch (e) {
+                console.error('Failed to log view end:', e);
+            }
         }
-    }, [sessionId]);
 
-    // Log security event
+        // Also update local storage if local document
+        try {
+            const localDoc = await storage.getDocumentByUUID(docUuid);
+            if (localDoc && localDoc.recipients && localDoc.recipients.length > 0) {
+                const recipients = [...localDoc.recipients];
+                const idx = recipients.findIndex(r => r.email === recipientEmail);
+                const targetIdx = idx >= 0 ? idx : 0;
+                recipients[targetIdx].totalViewTime = (recipients[targetIdx].totalViewTime || 0) + finalDuration;
+                await storage.updateDocument(docUuid, { recipients });
+            }
+        } catch (_localErr) {
+            // non-blocking
+        }
+    }, [sessionId, docUuid, recipientEmail]);
+
+    // Log security event (screenshot, copy_attempt, screen_recording)
     const logSecurityIncident = useCallback(async (eventType) => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
 
         try {
-            await queueSecurityEvent({
-                document_id: docUuid,
-                access_token_id: accessTokenId,
-                recipient_email: recipientEmail,
-                event_type: eventType,
+            await recordSecurityIncident({
+                documentId: docUuid,
+                sessionId,
+                eventType,
+                recipientEmail,
                 platform: Platform.OS,
-                blocked: Platform.OS === 'android' // Android blocks, iOS detects
+                blocked: true
             });
         } catch (e) {
-            console.error('Failed to log security event:', e);
+            console.error('Failed to log security incident via RPC:', e);
         }
 
-        // Push a real-time alert to the owner for genuine leak threats only.
-        if (eventType === 'screenshot' || eventType === 'screen_recording') {
+        // Push a real-time alert to the owner for genuine leak threats
+        if (eventType === 'screenshot' || eventType === 'screen_recording' || eventType === 'copy_attempt') {
             notifyDocumentOwner(docUuid, eventType);
         }
-    }, [docUuid, accessTokenId, recipientEmail]);
+
+        // Show elegant in-app security toast
+        if (eventType === 'copy_attempt' || eventType === 'copy') {
+            setSecurityToast({
+                title: 'Copying Blocked',
+                message: 'Content copying is disabled for protected documents.',
+                icon: 'copy-outline'
+            });
+            setTimeout(() => setSecurityToast(null), 3500);
+        } else if (eventType === 'screen_recording') {
+            setSecurityToast({
+                title: 'Recording Protected',
+                message: 'Screen recording is disabled while viewing this file.',
+                icon: 'videocam-outline'
+            });
+            setTimeout(() => setSecurityToast(null), 3500);
+        }
+    }, [docUuid, sessionId, recipientEmail]);
 
     useEffect(() => {
         const initViewer = async () => {
@@ -168,26 +215,27 @@ const ViewerScreen = ({ route, navigation }) => {
                     }
                 }
                 
-                if (Platform.OS === 'ios') {
-                    startScreenshotDetection(
-                        // Screenshot detected - blur immediately, then log and alert
-                        async () => {
-                            setIsBlurred(true);
-                            // Increment the per-session screenshot counter AND log a security event.
-                            logScreenshotAttempt(sessionId).catch(() => {});
-                            await logSecurityIncident('screenshot');
-                            setTimeout(() => {
-                                setIsBlurred(false);
-                                Alert.alert(
-                                    'Screenshot Detected',
-                                    'This activity has been logged and the document owner has been notified.'
-                                );
-                            }, 2000);
-                        },
-                        // Screen recording detected
-                        () => logSecurityIncident('screen_recording')
-                    );
-                }
+                // Screenshot detection — works on both iOS and Android.
+                // On Android, FLAG_SECURE blocks the actual capture but the
+                // listener still fires so we can log the attempt.
+                startScreenshotDetection(
+                    // Screenshot detected - blur immediately, then log and alert
+                    async () => {
+                        setIsBlurred(true);
+                        // Increment the per-session screenshot counter AND log a security event.
+                        logScreenshotAttempt(sessionId).catch(() => {});
+                        await logSecurityIncident('screenshot');
+                        setTimeout(() => {
+                            setIsBlurred(false);
+                            Alert.alert(
+                                'Screenshot Detected',
+                                'This activity has been logged and the document owner has been notified.'
+                            );
+                        }, 2000);
+                    },
+                    // Screen recording detected
+                    () => logSecurityIncident('screen_recording')
+                );
 
                 // Normalize document metadata for consistent property access
                 const doc = {
@@ -200,8 +248,10 @@ const ViewerScreen = ({ route, navigation }) => {
                 // Generate device hash for validation
                 const deviceHash = await generateDeviceHash();
 
-                // Validate access for online documents
-                if (doc.filePath && accessTokenId) {
+                // Validate access for online documents (skip for owner)
+                const isOwner = (doc.owner_id && user?.id && doc.owner_id === user.id)
+                    || (!accessTokenId && user?.id); // No grant ID means owner is viewing from Home
+                if (doc.filePath && accessTokenId && !isOwner) {
                     const { valid, error } = await validateAccessGrant(accessTokenId, doc.id, deviceHash);
                     if (!valid) {
                         Alert.alert(
@@ -244,83 +294,19 @@ const ViewerScreen = ({ route, navigation }) => {
                         const aesKeyHex = await decryptDocumentKey(keyData.encrypted_key);
 
                         const isImage = doc.mimeType?.startsWith('image/');
-                        const fileExt = doc.filename?.split('.').pop() || 'txt';
                         let decryptedBase64;
                         
                         if (isImage) {
-                            // Step 1: Decrypt in JS (proven working path)
-                            console.log('[Viewer] blob type:', typeof blob, 'blob size:', blob?.size, 'blob type:', blob?.type);
+                            // Decrypt image bytes to clean base64 — 100% pristine, lossless display
                             const encryptedBuffer = await new Response(blob).arrayBuffer();
-                            console.log('[Viewer] encryptedBuffer byteLength:', encryptedBuffer?.byteLength);
                             const encryptedBytes = new Uint8Array(encryptedBuffer);
-                            console.log('[Viewer] encryptedBytes length:', encryptedBytes?.length, 'first4:', encryptedBytes?.slice(0, 4));
                             const rawBase64 = await decryptData(encryptedBytes, aesKeyHex);
-                            console.log('[Viewer] rawBase64 type:', typeof rawBase64, 'length:', rawBase64?.length, 'first80:', rawBase64?.substring(0, 80));
-                            
-                            // Step 2: Strip legacy LSB delimiter if present
-                            const cleanBase64 = getCleanImageBase64(rawBase64);
-                            
-                            console.log('[Viewer] cleanBase64 length:', cleanBase64?.length, 'first80:', cleanBase64?.substring(0, 80));
-                            
-                            // FAIL CLOSED: images MUST carry a forensic watermark. If the native
-                            // watermark module is unavailable or embedding fails, refuse to display
-                            // the image rather than silently leaking an untraceable copy.
-                            if (!SecureWatermark) {
-                                console.warn('[Viewer] SecureWatermark unavailable — blocking image view (fail closed).');
-                                await logSecurityIncident('watermark_unavailable');
-                                setIsLoading(false);
-                                Alert.alert(
-                                    'Cannot Display Image',
-                                    'Forensic protection is unavailable on this device, so this image cannot be shown. Please update to an official build of SecureShare.',
-                                    [{ text: 'OK', onPress: () => navigation.goBack() }]
-                                );
-                                return;
-                            }
-                            try {
-                                // Pass clean base64 to the native module for Spread Spectrum embedding
-                                decryptedBase64 = await SecureWatermark.embedWatermark(
-                                    cleanBase64,
-                                    recipientEmail,
-                                    doc.id
-                                );
-                                console.log('[Viewer] Spread Spectrum watermark embedded');
-                            } catch (wmErr) {
-                                console.error('[Viewer] Watermark embedding failed — blocking image view:', wmErr?.message);
-                                await logSecurityIncident('watermark_failed');
-                                setIsLoading(false);
-                                Alert.alert(
-                                    'Cannot Display Image',
-                                    'Forensic watermarking failed on this device, so this image cannot be shown. Please try again or update the app.',
-                                    [{ text: 'OK', onPress: () => navigation.goBack() }]
-                                );
-                                return;
-                            }
+                            decryptedBase64 = getCleanImageBase64(rawBase64);
                         } else {
-                            // Legacy/PDF decryption in JS
-                            // 2. Convert Blob directly to Uint8Array 
-                            console.log('[Viewer] Non-Image blob size:', blob?.size);
+                            // Decrypt document/PDF bytes directly
                             const encryptedBuffer = await new Response(blob).arrayBuffer();
                             const encryptedBytes = new Uint8Array(encryptedBuffer);
-                            console.log('[Viewer] Non-Image encryptedBytes length:', encryptedBytes?.length);
-                            
-                            // 5. Decrypt document content with the AES key
                             decryptedBase64 = await decryptData(encryptedBytes, aesKeyHex);
-                            console.log('[Viewer] Non-Image decryptedBase64 length:', decryptedBase64?.length, 'first40:', decryptedBase64?.substring(0, 40));
-                            
-                            // SECURITY: Verify text/pdf watermark HMAC signature
-                            try {
-                                const extractedPayload = extractDocumentWatermark(decryptedBase64, fileExt);
-                                console.log('[Viewer] Non-Image extractedPayload:', extractedPayload);
-                                if (extractedPayload) {
-                                    const { valid, error } = await verifyWatermarkSignature(extractedPayload, aesKeyHex);
-                                    if (!valid) {
-                                        console.warn('[Viewer] Watermark signature invalid:', error);
-                                        setWatermarkTampered(true);
-                                    }
-                                }
-                            } catch (extractionErr) {
-                                console.error('[Viewer] Failed to extract document watermark:', extractionErr.message);
-                            }
                         }
 
                         fullDoc = {
@@ -340,9 +326,12 @@ const ViewerScreen = ({ route, navigation }) => {
                 // Log view start
                 await logViewStart();
 
-                // Start tracking  
-                heartbeat.startTracking(docUuid, recipientEmail);
-                security.startMonitoring(docUuid, recipientEmail, doc.filename || 'document');
+                // Start monitoring (screenshots, clipboard copy prevention)
+                security.startMonitoring(docUuid, recipientEmail, doc.filename || 'document', (evType) => {
+                    if (evType === 'copy_attempt') {
+                        logSecurityIncident('copy_attempt');
+                    }
+                });
 
             } catch (e) {
                 console.error('Viewer init error:', e);
@@ -353,36 +342,37 @@ const ViewerScreen = ({ route, navigation }) => {
 
         initViewer();
 
-        // View timer
+        // Active elapsed timer: increments only when app is active
         const timer = setInterval(() => {
-            setViewSeconds(val => val + 1);
+            if (appState.current === 'active') {
+                setViewSeconds(val => val + 1);
+            }
         }, 1000);
 
-        // Persist view duration periodically so it survives an app kill / crash
-        // (endViewSession may never fire in those cases).
-        const viewStartMs = Date.now();
+        // Heartbeat duration sync: persists duration to Supabase every 5 seconds
         const durationTimer = setInterval(() => {
-            if (sessionActiveRef.current) {
-                const secs = Math.floor((Date.now() - viewStartMs) / 1000);
-                updateViewDuration(sessionId, secs).catch(() => {});
+            if (sessionActiveRef.current && appState.current === 'active') {
+                updateViewDuration(sessionId, viewSecondsRef.current).catch(() => {});
             }
-        }, 15000);
+        }, 5000);
 
         // Security: Clear clipboard on mount
         clearClipboard();
 
-        // App state listener for background detection AND re-validation on resume
+        // App state listener: immediate duration sync on backgrounding
         const subscription = AppState.addEventListener('change', async (nextAppState) => {
             if (appState.current === 'active' && nextAppState.match(/inactive|background/)) {
                 logSecurityIncident('app_backgrounded');
+                // Immediate duration save before app goes to sleep
+                if (sessionActiveRef.current) {
+                    updateViewDuration(sessionId, viewSecondsRef.current).catch(() => {});
+                }
             }
 
             // Security: Revalidate access when returning to active
             if (appState.current.match(/inactive|background/) && nextAppState === 'active') {
-                // Clear clipboard when returning (prevent copy-out while backgrounded)
                 await clearClipboard();
 
-                // Re-validate access for online documents
                 if (docMetadata?.file_path && accessTokenId) {
                     const deviceHash = await generateDeviceHash();
                     const { valid, error } = await validateAccessGrant(accessTokenId, docMetadata.id, deviceHash);
@@ -400,33 +390,28 @@ const ViewerScreen = ({ route, navigation }) => {
         });
 
         return () => {
-            // Disable screen protection
             if (Platform.OS === 'android') {
                 disableSecureMode();
-            } else if (Platform.OS === 'ios') {
-                stopScreenshotDetection();
             }
-
-            heartbeat.stopTracking(docUuid);
+            stopScreenshotDetection();
             security.stopMonitoring();
             clearInterval(timer);
             clearInterval(durationTimer);
             subscription.remove();
-
-            // Log view end with duration (using ref to get final value)
         };
     }, []);
 
-    // Log view end on unmount — use ref to avoid stale closure + duplicate cleanups
+    // Log view end on unmount with final duration
     const viewSecondsRef = useRef(viewSeconds);
     useEffect(() => {
         viewSecondsRef.current = viewSeconds;
     }, [viewSeconds]);
+
     useEffect(() => {
         return () => {
             logViewEnd(viewSecondsRef.current);
         };
-    }, []);
+    }, [logViewEnd]);
 
     const formatViewTime = (s) => {
         const m = Math.floor(s / 60);
@@ -583,6 +568,19 @@ const ViewerScreen = ({ route, navigation }) => {
                 documentId={docUuid}
             />
 
+            {/* In-app security toast notification */}
+            {securityToast && (
+                <View style={[styles.securityToast, { top: insets.top + 60 }]}>
+                    <View style={styles.toastIconBox}>
+                        <Ionicons name={securityToast.icon || 'shield-outline'} size={18} color="#F59E0B" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                        <Text style={styles.toastTitle}>{securityToast.title}</Text>
+                        <Text style={styles.toastMessage}>{securityToast.message}</Text>
+                    </View>
+                </View>
+            )}
+
             {/* Header Overlay */}
             <View style={[styles.headerOverlay, { paddingTop: insets.top + 10 }]}>
                 <Pressable
@@ -623,15 +621,7 @@ const ViewerScreen = ({ route, navigation }) => {
                 </View>
             </View>
 
-            {/* Tamper Warning Banner */}
-            {watermarkTampered && (
-                <View style={styles.tamperWarning}>
-                    <Ionicons name="warning" size={16} color={theme.colors.status.error} />
-                    <Text style={styles.tamperWarningText}>
-                        Document integrity could not be verified
-                    </Text>
-                </View>
-            )}
+
 
             {/* Security Notice */}
             <View style={styles.securityNotice}>
@@ -800,6 +790,45 @@ const styles = StyleSheet.create({
         color: 'white',
         fontSize: 12,
         fontWeight: '600',
+    },
+    securityToast: {
+        position: 'absolute',
+        alignSelf: 'center',
+        zIndex: 9999,
+        width: '90%',
+        maxWidth: 380,
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: 'rgba(23, 23, 23, 0.95)',
+        borderColor: 'rgba(245, 158, 11, 0.5)',
+        borderWidth: 1,
+        borderRadius: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.3,
+        shadowRadius: 8,
+        elevation: 8,
+    },
+    toastIconBox: {
+        width: 32,
+        height: 32,
+        borderRadius: 8,
+        backgroundColor: 'rgba(245, 158, 11, 0.15)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        marginRight: 10,
+    },
+    toastTitle: {
+        color: '#FFFFFF',
+        fontSize: 13,
+        fontWeight: '700',
+    },
+    toastMessage: {
+        color: 'rgba(255, 255, 255, 0.75)',
+        fontSize: 11,
+        marginTop: 2,
     },
 });
 

@@ -265,7 +265,7 @@ const ProfileScreen = ({ navigation }) => {
                     <SettingRow
                         icon="qr-code-outline"
                         title="Forensic Watermark"
-                        subtitle="Embed invisible tracking watermark"
+                        subtitle="Cryptographic provenance & tracking ID"
                         value={settings.forensicWatermark}
                         onValueChange={(val) => updateSetting('forensicWatermark', val)}
                     />

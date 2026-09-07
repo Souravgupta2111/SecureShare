@@ -223,12 +223,44 @@ CREATE POLICY "Users insert view sessions"
     OR public.is_document_owner(document_id)
   );
 
--- Viewers can update their own active sessions (to close them)
+-- Viewers and document owners can update active sessions (to record heartbeats / duration / close)
 DROP POLICY IF EXISTS "Viewers update own analytics session" ON public.document_analytics;
 CREATE POLICY "Viewers update own analytics session"
   ON public.document_analytics FOR UPDATE
-  USING (LOWER(viewer_email) = LOWER(auth.jwt() ->> 'email'))
-  WITH CHECK (LOWER(viewer_email) = LOWER(auth.jwt() ->> 'email'));
+  USING (
+    LOWER(viewer_email) = LOWER(auth.jwt() ->> 'email')
+    OR public.is_document_owner(document_id)
+  )
+  WITH CHECK (
+    LOWER(viewer_email) = LOWER(auth.jwt() ->> 'email')
+    OR public.is_document_owner(document_id)
+  );
+
+-- Secure Heartbeat RPC Function for duration tracking
+CREATE OR REPLACE FUNCTION public.record_view_heartbeat(
+  p_session_id TEXT,
+  p_duration_seconds INTEGER,
+  p_pages_viewed INTEGER DEFAULT 1
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  UPDATE public.document_analytics
+  SET
+    duration_seconds = GREATEST(duration_seconds, p_duration_seconds),
+    pages_viewed = GREATEST(pages_viewed, p_pages_viewed),
+    updated_at = timezone('utc', now())
+  WHERE session_id = p_session_id;
+
+  RETURN FOUND;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.record_view_heartbeat(TEXT, INTEGER, INTEGER) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.record_view_heartbeat(TEXT, INTEGER, INTEGER) TO anon;
 
 -- ============================================================================
 -- RLS POLICIES: DOCUMENT_WATERMARK_HASHES
@@ -443,6 +475,86 @@ BEGIN
     SET screenshot_attempts = screenshot_attempts + 1, updated_at = timezone('utc', now())
     WHERE session_id = p_session_id;
   END IF;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- RPC: INCREMENT COPY COUNT
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.increment_copy_count(p_session_id TEXT)
+RETURNS void AS $$
+BEGIN
+  UPDATE public.document_analytics
+  SET copy_attempts = COALESCE(copy_attempts, 0) + 1,
+      updated_at = timezone('utc', now())
+  WHERE session_id = p_session_id;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- ============================================================================
+-- RPC: RECORD SECURITY INCIDENT (atomic event log & counter update)
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.record_security_incident(
+  p_document_id UUID,
+  p_session_id TEXT,
+  p_event_type TEXT,
+  p_recipient_email TEXT DEFAULT NULL,
+  p_platform TEXT DEFAULT 'unknown',
+  p_blocked BOOLEAN DEFAULT true,
+  p_meta JSONB DEFAULT '{}'::jsonb
+)
+RETURNS JSONB AS $$
+DECLARE
+  v_event_id UUID;
+  v_viewer_id UUID := auth.uid();
+BEGIN
+  INSERT INTO public.security_events (
+    document_id,
+    user_id,
+    event_type,
+    severity,
+    meta,
+    created_at
+  ) VALUES (
+    p_document_id,
+    v_viewer_id,
+    p_event_type,
+    CASE 
+      WHEN p_event_type IN ('screenshot', 'screen_recording') THEN 'critical'
+      WHEN p_event_type IN ('copy', 'copy_attempt') THEN 'warning'
+      ELSE 'info'
+    END,
+    jsonb_build_object(
+      'session_id', p_session_id,
+      'recipient_email', p_recipient_email,
+      'platform', p_platform,
+      'blocked', p_blocked
+    ) || COALESCE(p_meta, '{}'::jsonb),
+    timezone('utc', now())
+  ) RETURNING id INTO v_event_id;
+
+  IF p_session_id IS NOT NULL AND p_session_id <> '' THEN
+    IF p_event_type = 'screenshot' THEN
+      UPDATE public.document_analytics
+      SET screenshot_attempts = COALESCE(screenshot_attempts, 0) + 1,
+          updated_at = timezone('utc', now())
+      WHERE session_id = p_session_id;
+    ELSIF p_event_type IN ('copy', 'copy_attempt') THEN
+      UPDATE public.document_analytics
+      SET copy_attempts = COALESCE(copy_attempts, 0) + 1,
+          updated_at = timezone('utc', now())
+      WHERE session_id = p_session_id;
+    ELSIF p_event_type = 'screen_recording' THEN
+      UPDATE public.document_analytics
+      SET recording_detected = true,
+          updated_at = timezone('utc', now())
+      WHERE session_id = p_session_id;
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object('success', true, 'event_id', v_event_id);
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 

@@ -138,7 +138,7 @@ const SettingsScreen = ({ navigation }) => {
                     <Text style={styles.appName}>SecureShare</Text>
                     <Text style={styles.version}>Version 1.0.0</Text>
                     <Text style={styles.description}>
-                        Secure document sharing with invisible forensic watermarking and screen protection.
+                        Secure document sharing with visible forensic watermarking and real-time view tracking.
                     </Text>
                 </View>
 

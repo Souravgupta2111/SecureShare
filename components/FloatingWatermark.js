@@ -2,8 +2,9 @@
  * Visible Watermark
  *
  * Two layers:
- *  - WatermarkBackground: a clean, uniform diagonal tiled watermark (standard
- *    DRM style) that covers the whole screen for attribution + camera deterrence.
+ *  - WatermarkBackground: exactly THREE extended diagonal watermark lines
+ *    evenly spaced across the screen (top, center, bottom) for attribution +
+ *    camera deterrence — lightweight and non-intrusive.
  *  - FloatingWatermark: a single subtle, slowly drifting attribution line that
  *    also shows the timestamp, so a photo of the screen captures live proof.
  */
@@ -16,52 +17,45 @@ const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const shortTrk = (documentId) => (documentId ? String(documentId).substring(0, 8) : null);
 
 // ---------------------------------------------------------------------------
-// Uniform diagonal tiled watermark (the primary visible mark)
+// Three extended diagonal watermark lines (the primary visible mark)
 // ---------------------------------------------------------------------------
 export const WatermarkBackground = memo(function WatermarkBackground({ recipientEmail, documentId }) {
     const label = recipientEmail || 'SecureShare';
     const trk = shortTrk(documentId);
     const line = trk ? `${label}   ·   TRK-${trk}` : label;
 
-    const TILE_W = 230;
-    const TILE_H = 96;
+    // Repeat the label text to span the full diagonal width
+    const repeatedLine = `${line}     ${line}     ${line}     ${line}     ${line}`;
 
-    // Oversize the rotated layer so the corners stay covered after rotation.
-    const layerW = SCREEN_WIDTH * 1.9;
-    const layerH = SCREEN_HEIGHT * 1.9;
-    const cols = Math.ceil(layerW / TILE_W);
-    const rows = Math.ceil(layerH / TILE_H);
-
-    const items = [];
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-            const stagger = (r % 2) * (TILE_W / 2); // brick offset for a denser weave
-            items.push(
-                <Text
-                    key={`${r}-${c}`}
-                    numberOfLines={1}
-                    style={[styles.tileText, { width: TILE_W - 30, left: c * TILE_W + stagger, top: r * TILE_H }]}
-                >
-                    {line}
-                </Text>
-            );
-        }
-    }
+    // Three lines positioned at top-third, center, and bottom-third of the screen
+    const linePositions = [
+        SCREEN_HEIGHT * 0.2,
+        SCREEN_HEIGHT * 0.5,
+        SCREEN_HEIGHT * 0.8,
+    ];
 
     return (
         <View style={styles.tileWrap} pointerEvents="none">
-            <View
-                style={{
-                    position: 'absolute',
-                    width: layerW,
-                    height: layerH,
-                    left: (SCREEN_WIDTH - layerW) / 2,
-                    top: (SCREEN_HEIGHT - layerH) / 2,
-                    transform: [{ rotate: '-30deg' }],
-                }}
-            >
-                {items}
-            </View>
+            {linePositions.map((topOffset, index) => (
+                <View
+                    key={index}
+                    style={[
+                        styles.diagonalLine,
+                        {
+                            top: topOffset,
+                            left: -SCREEN_WIDTH * 0.3,
+                            width: SCREEN_WIDTH * 2,
+                        },
+                    ]}
+                >
+                    <Text
+                        numberOfLines={1}
+                        style={styles.tileText}
+                    >
+                        {repeatedLine}
+                    </Text>
+                </View>
+            ))}
         </View>
     );
 });
@@ -113,12 +107,19 @@ const styles = StyleSheet.create({
         overflow: 'hidden',
         zIndex: 50,
     },
-    tileText: {
+    diagonalLine: {
         position: 'absolute',
-        color: 'rgba(255,255,255,0.09)',
+        transform: [{ rotate: '-30deg' }],
+        justifyContent: 'center',
+    },
+    tileText: {
+        color: 'rgba(150,150,150,0.22)',
+        textShadowColor: 'rgba(0,0,0,0.25)',
+        textShadowOffset: { width: 0, height: 1 },
+        textShadowRadius: 1,
         fontSize: 13,
-        fontWeight: '600',
-        letterSpacing: 0.4,
+        fontWeight: '700',
+        letterSpacing: 0.5,
         textAlign: 'center',
     },
     floatWrap: {
@@ -129,14 +130,16 @@ const styles = StyleSheet.create({
         zIndex: 60,
     },
     floatPill: {
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-        borderRadius: 6,
-        backgroundColor: 'rgba(0,0,0,0.22)',
+        paddingHorizontal: 12,
+        paddingVertical: 5,
+        borderRadius: 8,
+        backgroundColor: 'rgba(15,20,30,0.68)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.15)',
         transform: [{ rotate: '-30deg' }],
     },
     floatText: {
-        color: 'rgba(255,255,255,0.28)',
+        color: 'rgba(255,255,255,0.75)',
         fontSize: 12,
         fontWeight: '600',
         letterSpacing: 0.4,

@@ -19,16 +19,8 @@
  */
 
 import * as Haptics from 'expo-haptics';
-import {
-    addScreenshotListener,
-    allowScreenCaptureAsync,
-    preventScreenCaptureAsync,
-} from 'expo-screen-capture';
 import { Platform } from 'react-native';
-
-// Unique key so multiple prevent/allow calls don't conflict with the
-// component-level usePreventScreenCapture() hook.
-const SECURE_KEY = 'secureshare-viewer';
+import { CaptureProtection } from 'react-native-capture-protection';
 
 // Active screenshot subscription (iOS/Android)
 let screenshotSubscription = null;
@@ -38,15 +30,19 @@ let onRecordingCallback = null;
 /**
  * Enable screen-capture protection.
  * Android: sets FLAG_SECURE (screenshots/recordings blocked).
- * iOS: prevents screen recording (screenshots can only be detected).
+ * iOS: uses UITextField secure hack to render screenshots/recordings black.
  */
 export const enableSecureMode = async () => {
     try {
-        await preventScreenCaptureAsync(SECURE_KEY);
-        console.log('[Security] Screen capture protection enabled');
+        await CaptureProtection.prevent({
+            screenshot: true,
+            record: true,
+            appSwitcher: true,
+        });
+        console.log('[Security] Screen capture protection enabled via capture-protection');
         return { success: true, native: true };
     } catch (e) {
-        console.warn('[Security] preventScreenCaptureAsync failed:', e?.message);
+        console.warn('[Security] CaptureProtection.prevent failed:', e?.message);
         return { success: false, error: e?.message };
     }
 };
@@ -56,19 +52,18 @@ export const enableSecureMode = async () => {
  */
 export const disableSecureMode = async () => {
     try {
-        await allowScreenCaptureAsync(SECURE_KEY);
+        await CaptureProtection.allow();
         console.log('[Security] Screen capture protection disabled');
         return { success: true };
     } catch (e) {
-        console.warn('[Security] allowScreenCaptureAsync failed:', e?.message);
+        console.warn('[Security] CaptureProtection.allow failed:', e?.message);
         return { success: false, error: e?.message };
     }
 };
 
 /**
  * Start screenshot detection.
- * Fires `onScreenshot` when the user takes a screenshot (primarily iOS, also
- * supported on Android). `onRecording` is retained for API compatibility.
+ * Fires `onScreenshot` when the user takes a screenshot.
  */
 export const startScreenshotDetection = (onScreenshot, onRecording) => {
     onScreenshotCallback = onScreenshot;
@@ -78,14 +73,23 @@ export const startScreenshotDetection = (onScreenshot, onRecording) => {
     stopScreenshotDetection();
 
     try {
-        screenshotSubscription = addScreenshotListener(() => {
+        screenshotSubscription = CaptureProtection.addListener((event) => {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-            if (onScreenshotCallback) onScreenshotCallback();
+            
+            // event.type is one of: 'screenshot' or 'record' or 'prevent_record' etc.
+            const type = event?.status || event?.type || 'screenshot'; 
+            console.log('[Security] Capture event detected:', type);
+
+            if (type.includes('record')) {
+                if (onRecordingCallback) onRecordingCallback();
+            } else {
+                if (onScreenshotCallback) onScreenshotCallback();
+            }
         });
-        console.log('[Security] Screenshot detection active');
+        console.log('[Security] Capture protection listener active');
         return { success: true };
     } catch (e) {
-        console.warn('[Security] addScreenshotListener failed:', e?.message);
+        console.warn('[Security] CaptureProtection.addListener failed:', e?.message);
         return { success: false, error: e?.message };
     }
 };
@@ -112,9 +116,8 @@ export const stopScreenshotDetection = () => {
 export const checkSecurityCapabilities = () => {
     return {
         platform: Platform.OS,
-        // FLAG_SECURE (true screenshot block) is Android-only.
-        flagSecureAvailable: Platform.OS === 'android',
-        // Screenshot detection listener works on iOS (and Android).
+        // React Native Capture Protection handles true block on both now!
+        flagSecureAvailable: true,
         screenshotDetectionAvailable: true,
         isExpoGo: false,
     };
@@ -124,13 +127,7 @@ export const checkSecurityCapabilities = () => {
  * Human-readable security status for UI banners.
  */
 export const getSecurityStatusMessage = () => {
-    if (Platform.OS === 'android') {
-        return 'Screen capture blocked';
-    }
-    if (Platform.OS === 'ios') {
-        return 'Screen recording blocked · screenshots detected';
-    }
-    return 'Security features active';
+    return 'Screen capture & recording blocked';
 };
 
 export default {

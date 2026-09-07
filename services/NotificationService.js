@@ -104,6 +104,13 @@ export const requestNotificationPermissions = async () => {
  */
 export const registerForPushNotifications = async () => {
     try {
+        if (!Device.isDevice) {
+            console.warn(
+                '[Notifications] Not a physical device — push tokens require a real device.'
+            );
+            return null;
+        }
+
         const projectId = getEasProjectId();
         if (!projectId) {
             // No EAS project configured yet — remote push is unavailable, but
@@ -115,19 +122,36 @@ export const registerForPushNotifications = async () => {
             return null;
         }
 
+        console.log('[Notifications] Requesting push token with projectId:', projectId);
         const token = await Notifications.getExpoPushTokenAsync({ projectId });
 
+        if (!token?.data) {
+            console.error('[Notifications] getExpoPushTokenAsync returned empty token');
+            return null;
+        }
+
+        console.log('[Notifications] Push token obtained:', token.data.substring(0, 30) + '...');
         await AsyncStorage.setItem(PUSH_TOKEN_KEY, token.data);
+
         // Upload the token to the user's profile so the notify-owner Edge
         // Function can push real-time alerts to them. Best-effort.
         try {
-            await savePushToken(token.data);
+            const { error } = await savePushToken(token.data);
+            if (error) {
+                console.warn('[Notifications] Failed to save push token to profile:', error?.message);
+            } else {
+                console.log('[Notifications] Push token synced to profile successfully');
+            }
         } catch (e) {
             console.warn('[Notifications] Failed to sync push token to profile:', e?.message);
         }
         return token.data;
     } catch (e) {
-        console.error('Failed to get push token:', e);
+        console.error('[Notifications] Failed to get push token:', e?.message || e);
+        console.error('[Notifications] This is usually caused by:');
+        console.error('  - Missing or invalid google-services.json (Android)');
+        console.error('  - Missing APNs configuration (iOS)');
+        console.error('  - Running in Expo Go instead of a dev client build');
         return null;
     }
 };

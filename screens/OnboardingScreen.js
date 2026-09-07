@@ -53,7 +53,7 @@ const SLIDES = [
         id: '3',
         icon: 'camera-outline',
         title: 'Screenshot Detection',
-        description: 'Know instantly when someone screenshots your document. Invisible watermarks help trace the source of leaks.',
+        description: 'Know instantly when someone views or screenshots your document. Dynamic visible watermarks and real-time open tracking deter leaks.',
         color: '#F59E0B',
     },
     {

@@ -14,7 +14,9 @@ import { Platform } from 'react-native';
 import PaywallModal from '../components/PaywallModal';
 
 export const ENTITLEMENT_ID = 'pro';
-export const FREE_DOC_LIMIT = 5;
+export const FREE_DOC_LIMIT = 1; // 1 document free
+export const FREE_MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB free tier limit
+export const PRO_MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB pro tier limit
 
 const IOS_KEY = process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY;
 const ANDROID_KEY = process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY;
@@ -111,6 +113,10 @@ export const PurchasesProvider = ({ children }) => {
 
     const presentPaywall = useCallback(() => setPaywallVisible(true), []);
     const hidePaywall = useCallback(() => setPaywallVisible(false), []);
+    const setSimulatedPro = useCallback((val) => {
+        setIsPro(!!val);
+        if (val) setPaywallVisible(false);
+    }, []);
 
     const value = {
         isPro,
@@ -121,6 +127,7 @@ export const PurchasesProvider = ({ children }) => {
         restore,
         presentPaywall,
         hidePaywall,
+        setSimulatedPro,
     };
 
     return (
@@ -133,6 +140,7 @@ export const PurchasesProvider = ({ children }) => {
                 available={available}
                 onPurchase={purchasePackage}
                 onRestore={restore}
+                onSimulatePro={setSimulatedPro}
             />
         </PurchasesContext.Provider>
     );
