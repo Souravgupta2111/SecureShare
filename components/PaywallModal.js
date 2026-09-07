@@ -57,8 +57,8 @@ const PaywallModal = ({
         return packages.find(p => p.packageType === 'MONTHLY' || p.identifier?.toLowerCase().includes('monthly') || p.identifier?.toLowerCase().includes('month'));
     }, [packages]);
 
-    const annualPriceString = annualPkg?.product?.priceString || '$39.99';
-    const monthlyPriceString = monthlyPkg?.product?.priceString || '$4.99';
+    const annualPriceString = annualPkg?.product?.priceString || '$29.99';
+    const monthlyPriceString = monthlyPkg?.product?.priceString || '$2.99';
 
     const handleSubscribe = async () => {
         setBusy(true);
@@ -160,7 +160,7 @@ const PaywallModal = ({
                                         </View>
                                         <View>
                                             <Text style={styles.planName}>Annual Access</Text>
-                                            <Text style={styles.planSubtext}>Billed annually (~$3.33/mo)</Text>
+                                            <Text style={styles.planSubtext}>Billed annually (~$2.50/mo)</Text>
                                         </View>
                                     </View>
                                     <View style={{ alignItems: 'flex-end' }}>
